@@ -1,0 +1,134 @@
+\documentclass[12pt,a4paper,oneside]{report}
+
+% ==============================================================================
+% PACKAGES & TYPOGRAPHY (SRM University-AP CSE Academic Report Standard)
+% ==============================================================================
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx} % 12pt Times Roman body and math font
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\setstretch{1.18}
+
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs,array,tabularx,multirow,longtable}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\setlist{itemsep=1.5pt, topsep=3pt, parsep=0pt, partopsep=0pt}
+\usepackage{caption}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{microtype}
+\usepackage{xurl}
+\urlstyle{tt}
+\usepackage[hidelinks,bookmarks=true,pdfauthor={Ratan Raj, Harsh Kumar},pdftitle={TranslateMe: Multilingual Neural Machine Translation}]{hyperref}
+
+% ==============================================================================
+% INSTITUTIONAL & AUTHOR PLACEHOLDER MACROS (Edit here if needed)
+% ==============================================================================
+\newcommand{\ProjectTitle}{TRANSLATEME: A PURE-PYTORCH MULTILINGUAL NEURAL MACHINE TRANSLATION SYSTEM WITH MODERN TRANSFORMER PRIMITIVES AND DETERMINISTIC RESUMABLE TRAINING}
+\newcommand{\ProjectTitleMixed}{TranslateMe: A Pure-PyTorch Multilingual Neural Machine Translation System with Modern Transformer Primitives and Deterministic Resumable Training}
+\newcommand{\DegreeName}{Bachelor of Technology}
+\newcommand{\ProgramName}{Computer Science \& Engineering}
+\newcommand{\SchoolName}{School of Engineering \& Sciences}
+\newcommand{\UniversityName}{SRM University-AP}
+\newcommand{\UniversityAddress}{Neerukonda, Mangalagiri, Guntur\\Amaravati, Andhra Pradesh - 522 240}
+\newcommand{\SubmissionDate}{November 2026}
+
+% Team members grounded in user prompt and repository metadata
+\newcommand{\StudentOne}{Ratan Raj (AP23110010515)}
+\newcommand{\StudentOneName}{Ratan Raj}
+\newcommand{\StudentOneReg}{AP23110010515}
+\newcommand{\StudentTwo}{Harsh Kumar} % Listed in repository (Harshkumar2306/TranslateMe); add Reg. No. if applicable
+
+% Project Guide & HoD macros (placeholders as not specified in repository)
+\newcommand{\GuideName}{[Project Guide Name]}
+\newcommand{\GuideTitle}{Assistant Professor}
+\newcommand{\HodName}{[Head of Department Name]}
+\newcommand{\HodTitle}{Associate Professor \& HoD}
+
+% ==============================================================================
+% CHAPTER & SECTION FORMATTING (Matches SRM University-AP CSE Template)
+% ==============================================================================
+\titleformat{\chapter}[display]
+  {\normalfont\Large\bfseries\centering}
+  {Chapter \thechapter}
+  {0.25em}
+  {\MakeUppercase}
+\titlespacing*{\chapter}{0pt}{-28pt}{10pt}
+
+\titleformat{\section}
+  {\normalfont\large\bfseries}
+  {\thesection\quad}
+  {0pt}
+  {\MakeUppercase}
+\titlespacing*{\section}{0pt}{10pt}{4pt}
+
+\titleformat{\subsection}
+  {\normalfont\normalsize\bfseries}
+  {\thesubsection\quad}
+  {0pt}
+  {}
+\titlespacing*{\subsection}{0pt}{7pt}{3pt}
+
+\captionsetup{
+  font=small,
+  labelfont=bf,
+  justification=raggedright,
+  singlelinecheck=false
+}
+
+% Page style
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \fancyfoot[C]{\thepage}
+  \renewcommand{\headrulewidth}{0pt}
+  \renewcommand{\footrulewidth}{0pt}
+}
+
+% Prevent awkward widows/orphans and allow clean wrapping of long code identifiers
+\widowpenalty=10000
+\clubpenalty=10000
+\setlength{\parskip}{0.15em}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\setlength{\intextsep}{8pt plus 2pt minus 2pt}
+\sloppy
+\emergencystretch=1.5em
+
+\begin{document}
+
+% ==============================================================================
+% FRONT MATTER
+% ==============================================================================
+\input{chapters/frontmatter}
+
+% ==============================================================================
+% MAIN CHAPTERS (Arabic Numerals starting at Page 1)
+% ==============================================================================
+\clearpage
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+\input{chapters/ch1_introduction}
+\input{chapters/ch2_motivation}
+\input{chapters/ch3_literature}
+\input{chapters/ch4_design_methodology}
+\input{chapters/ch5_implementation}
+\input{chapters/ch6_hardware_software}
+\input{chapters/ch7_results_discussion}
+\input{chapters/ch8_conclusion}
+\input{chapters/references}
+
+\end{document}

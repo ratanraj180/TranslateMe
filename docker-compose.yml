@@ -1,0 +1,18 @@
+version: '3.8'
+
+services:
+  translateme:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: translateme_app
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+      - HOST=0.0.0.0
+      - MODEL_NAME=TranslateMe-Custom-Multilingual-Transformer
+    volumes:
+      - ./translateme.db:/app/translateme.db
+      - ./ml_lab/checkpoints:/app/ml_lab/checkpoints
+    restart: unless-stopped

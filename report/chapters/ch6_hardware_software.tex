@@ -1,0 +1,50 @@
+\chapter{Hardware and Software Tools Used}
+
+\section{Training and Inference Compute Environments}
+
+Because TranslateMe decouples large-scale cloud training from local interactive serving and verification, the project utilizes three distinct compute tiers verified in \texttt{backend/app/core/device.py} and \texttt{ml\_lab/kaggle/}:
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Cloud Training Cluster (Kaggle Dual NVIDIA Tesla T4 GPUs)}: Both the 27.97M classical baseline (\texttt{translateme\_kaggle\_trainer.py}) and the 113.29M asymmetric production model (\texttt{train\_from\_github.py}) were trained on Kaggle Dual Tesla T4 accelerators ($2 \times 16\text{ GB}$ GDDR6 VRAM, Turing SM~7.5). Under \texttt{get\_preferred\_amp\_dtype}, Turing GPUs select \texttt{torch.float16} paired with \texttt{GradScaler}, TF32 matrix allowances where supported, \texttt{NCCL} Distributed Data Parallel (\texttt{world\_size=2}), and an automatic VRAM-fitting token budget of 3,600 tokens per GPU.
+    \item \textbf{Apple Silicon Local Research Accelerator (\texttt{mps})}: Held-out 12-direction scientific evaluation (\texttt{ml\_lab/evaluation/evaluate.py}) and local prototype training (6.04M model) executed on macOS Apple Silicon GPUs via PyTorch Metal Performance Shaders (\texttt{torch.backends.mps}).
+    \item \textbf{Portable x86\_64 / ARM64 CPU Fallback}: Unit tests (\texttt{tests/}), tokenizer training verification, and containerized Docker deployments automatically fall back to vectorized multi-threaded CPU execution when CUDA and MPS accelerators are absent.
+\end{enumerate}
+
+\section{Software Ecosystem and Core Libraries}
+
+Table~\ref{tab:software_stack} summarizes the exact software versions and library responsibilities verified from \texttt{backend/requirements.txt}, \texttt{frontend/package.json}, \texttt{Dockerfile}, and \texttt{docs/TRAINING\_EXPERIMENTS.md}.
+
+\begin{table}[htbp]
+\centering
+\caption{Software ecosystem, library versions, and module responsibilities.}
+\label{tab:software_stack}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}l l l X@{}}
+\toprule
+\textbf{Layer} & \textbf{Tool / Package} & \textbf{Version} & \textbf{Role in TranslateMe} \\
+\midrule
+Runtime & Python & 3.12 & Core ML, training, evaluation, and backend runtime (\texttt{python:3.12-slim} in Docker). \\
+Deep Learning & \texttt{torch} (PyTorch) & $\ge 2.2.0$ (2.6.0) & Pure-PyTorch Transformer modules, \texttt{SDPA}, AMP, \texttt{GradScaler}, and \texttt{DDP}. \\
+Tokenization & \texttt{tokenizers} & $\ge 0.19.0$ (0.21.0) & Rust-backed ByteLevel BPE trainer and batch encoder (\texttt{NFC} normalizer). \\
+Data I/O & \texttt{pyarrow}, \texttt{pyyaml} & $\ge 6.0$ & Streaming AI4Bharat Samanantar Parquet shards and YAML configs. \\
+Evaluation & \texttt{sacrebleu}, \texttt{matplotlib} & $\ge 2.4.0$ (2.6.0), $\ge 3.8$ & Standardized SacreBLEU, chrF++ ($w=2$), and evaluation plots. \\
+Backend API & \texttt{fastapi}, \texttt{uvicorn}, \texttt{pydantic} & $\ge 0.110$, $\ge 0.28$, $\ge 2.6$ & Async REST API, schema validation, OpenAPI docs, static SPA hosting. \\
+Database & \texttt{sqlalchemy} + SQLite & $\ge 2.0.0$ & Persistent \texttt{translation\_history} ORM and analytics aggregation. \\
+Documents & \texttt{PyMuPDF} (\texttt{pymupdf}) & $\ge 1.23.0$ & Reading-order PDF block extraction and TXT paragraph chunking. \\
+Frontend & React, TypeScript, Vite & 18.3.1, 5.6.2, 5.4.11 & Interactive translator UI, Recharts loss plots, attention heatmaps. \\
+Styling & Tailwind CSS, Lucide & 3.4.15, 1.16.0 & Responsive dark/light theme components and UI iconography. \\
+Testing & \texttt{pytest}, \texttt{httpx} & $\ge 8.0.0$, $\ge 0.27.0$ & 50 automated unit, purity, leakage, overfitting, and API tests. \\
+DevOps & Docker, Git LFS & Compose v3.8 & Containerized deployment and 432.3~MB checkpoint versioning. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Verification and Reproducibility Framework}
+
+Scientific reproducibility across all experiments is enforced through three safeguards:
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Deterministic Seeding}: All dataset partitioning (\texttt{seed=42}), sampler shuffling (\texttt{seed + epoch}), and training initialization fix Python, NumPy, and PyTorch RNGs, with exact RNG state snapshots stored inside resumable checkpoints.
+    \item \textbf{Zero-Leakage Cryptographic Auditing}: \texttt{ml\_lab/evaluation/leakage\_audit.py} normalizes all text via \texttt{canonical\_fingerprint} and asserts zero intersection across train, validation, and held-out test partitions—including cross-direction reversal checks and tokenizer training corpus checks.
+    \item \textbf{Repository Purity Enforcement}: \texttt{tests/test\_repository\_purity.py} statically scans all Python files in \texttt{backend/app/} and \texttt{ml\_lab/} to verify zero occurrences of prohibited pretrained identifiers (\texttt{from\_pretrained}, \texttt{AutoModelForSeq2SeqLM}, \texttt{AutoTokenizer}, \texttt{facebook/nllb}, \texttt{mbart}, \texttt{indictrans}, \texttt{googletrans}), guaranteeing 100\% authentic from-scratch ownership.
+\end{enumerate}

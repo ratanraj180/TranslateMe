@@ -1,0 +1,140 @@
+\chapter{Design and Methodology}
+
+\section{Unified Multilingual Sequence-to-Sequence Formulation}
+
+TranslateMe models any-to-any multilingual translation across the language set $\mathcal{L} = \{\texttt{en}, \texttt{hi}, \texttt{ta}, \texttt{te}\}$ ($|\mathcal{L}|(|\mathcal{L}|-1) = 12$ ordered translation directions) within a single shared parameter vector $\theta$. Given a source subword sequence $\mathbf{x} = (x_1, x_2, \dots, x_S) \in \mathcal{V}^S$ and a target language control tag $c_{\text{tgt}} \in \{\texttt{<2en>}, \texttt{<2hi>}, \texttt{<2ta>}, \texttt{<2te>}\}$, the conditional probability of target sequence $\mathbf{y} = (y_1, y_2, \dots, y_T) \in \mathcal{V}^T$ is factorized autoregressively via the chain rule:
+\begin{equation}
+P(\mathbf{y} \mid \mathbf{x}, c_{\text{tgt}}; \theta) = \prod_{t=1}^{T} P\big(y_t \mid y_{<t}, c_{\text{tgt}}, \mathbf{x}; \theta\big)
+\label{eq:seq2seq_factorization}
+\end{equation}
+
+In the classical \texttt{Seq2SeqTransformer} baseline (\path{ml_lab/custom_transformer/transformer.py}), the direction tag $c_{\text{tgt}}$ is prepended to the encoder source sequence as $[\langle\text{bos}\rangle, c_{\text{tgt}}, x_1, \dots, x_S, \langle\text{eos}\rangle]$, whereas in the modern \texttt{ModernSeq2SeqTransformer} (\path{modern_transformer.py}) and production pipeline (\path{custom_multilingual_service.py}), the encoder ingests pure source tokens $\mathbf{x}_{\text{enc}} = [\langle\text{bos}\rangle, x_1, \dots, x_S, \langle\text{eos}\rangle]$ and target language steering is applied directly as the decoder prefix $[\langle\text{bos}\rangle, c_{\text{tgt}}]$. Placing $c_{\text{tgt}}$ on the decoder prefix allows the deep 8-layer encoder to build language-universal contextual representations of the source sentence independent of the target language, while conditioning every causal decoder step on the target script and grammar.
+
+During teacher-forced training, given target tensor $\mathbf{y} = [\langle\text{bos}\rangle, c_{\text{tgt}}, y_1, \dots, y_L, \langle\text{eos}\rangle]$, the decoder receives shifted inputs $\mathbf{y}_{\text{in}} = \mathbf{y}_{1:L+2}$ and predicts shifted targets $\mathbf{y}_{\text{out}} = \mathbf{y}_{2:L+3}$.
+
+\section{ByteLevel Multilingual Subword Tokenizer}
+
+The tokenization subsystem (\texttt{ml\_lab/tokenizer/language\_registry.py} and \texttt{multilingual\_tokenizer.py}) converts raw Unicode strings across Latin, Devanagari, Tamil, and Telugu into compact integer sequences without pretrained tokenizers.
+
+\subsection{Unicode NFC Normalization and ByteLevel Pre-Tokenization}
+Indic abugida scripts allow equivalent visual graphemes to be encoded either as single composed code points or decomposed base-plus-combining sequences. Prior to BPE segmentation, the pipeline applies canonical Unicode Normalization Form C (\texttt{normalizers.NFC()}):
+\begin{equation}
+\tilde{s} = \operatorname{NFC}\big(\operatorname{strip}(s)\big)
+\end{equation}
+Followed by \texttt{pre\_tokenizers.ByteLevel(add\_prefix\_space=False)} and \texttt{decoders.ByteLevel()}. Operating BPE over the 256-byte alphabet guarantees zero out-of-vocabulary (\texttt{<unk>}) failures for rare Indic conjuncts, numerals, or punctuation across any script.
+
+\subsection{Vocabulary Scaling and Special Token Registry}
+Across project iterations, the shared multilingual vocabulary evolved through four empirical stages—$2{,}000$ (research prototype), $8{,}192$ (27.97M Kaggle baseline), $16{,}384$ (\texttt{TranslateMe-V2} blueprint), and $24{,}576$ (active production \texttt{ml\_lab/tokenizer/multilingual\_tokenizer.json})—trained strictly on isolated training splits with \texttt{SPECIAL\_TOKENS}:
+\begin{equation}
+\mathcal{S} = \big[\texttt{<pad>}:0,\; \texttt{<unk>}:1,\; \texttt{<bos>}:2,\; \texttt{<eos>}:3,\; \texttt{<2en>}:4,\; \texttt{<2hi>}:5,\; \texttt{<2ta>}:6,\; \texttt{<2te>}:7\big]
+\end{equation}
+Both \texttt{Seq2SeqTransformer} and \texttt{ModernSeq2SeqTransformer} enforce \textbf{three-way weight tying}~\cite{press2017}, sharing a single embedding matrix $\mathbf{E} \in \mathbb{R}^{|\mathcal{V}| \times d_{\text{model}}}$ across the encoder input, decoder input, and output linear projection head ($\mathbf{W}_{\text{lm\_head}} = \mathbf{E}$). For $V = 24{,}576$ and $d_{\text{model}} = 768$, three-way tying saves $2 \times 18{,}874{,}368 = 37{,}748{,}736$ redundant parameters while aligning cross-lingual subword geometry between encoding and generation.
+
+\subsection{Target Script Vocabulary Masking}
+To prevent cross-script contamination during early or ambiguous decoding steps (e.g., Devanagari characters leaking into Tamil outputs), \texttt{get\_script\_mask} (\texttt{custom\_multilingual\_service.py} and \texttt{evaluate.py}) constructs a cached boolean mask $\mathbf{m}_{\text{script}} \in \{0,1\}^{|\mathcal{V}|}$ over all non-special subwords: tokens whose decoded UTF-8 characters fall inside Unicode blocks \texttt{U+0900--U+097F} (Devanagari), \texttt{U+0B80--U+0BFF} (Tamil), or \texttt{U+0C00--U+0C7F} (Telugu) are masked to $-\infty$ ($-10^4$ in FP16) whenever the target language uses a different script.
+
+\section{Classical 27.97M Baseline Architecture}
+
+Our classical baseline (\texttt{ml\_lab/custom\_transformer/transformer.py}, \texttt{attention.py}, \texttt{embeddings.py}, \texttt{sublayers.py}, \texttt{encoder.py}, \texttt{decoder.py}, \texttt{feed\_forward.py}) implements the standard Vaswani et al.~\cite{vaswani2017} Post-LN architecture from scratch. Token embeddings are scaled by $\sqrt{d_{\text{model}}}$ and summed with fixed sinusoidal positional encodings:
+\begin{align}
+\text{PE}_{(pos, 2i)} &= \sin\!\left(\frac{pos}{10000^{2i / d_{\text{model}}}}\right), \quad
+\text{PE}_{(pos, 2i+1)} = \cos\!\left(\frac{pos}{10000^{2i / d_{\text{model}}}}\right)
+\end{align}
+Each encoder and decoder block wraps Multi-Head Attention and a two-matrix ReLU FFN ($\text{FFN}(\mathbf{x}) = \max(0, \mathbf{x}\mathbf{W}_1 + \mathbf{b}_1)\mathbf{W}_2 + \mathbf{b}_2$) inside Post-LN residual connections:
+\begin{equation}
+\mathbf{x}_{\text{out}} = \text{LayerNorm}\big(\mathbf{x} + \text{Dropout}(\text{Sublayer}(\mathbf{x}))\big), \quad
+\text{LayerNorm}(\mathbf{z}) = \frac{\mathbf{z} - \mu}{\sqrt{\sigma^2 + \epsilon}} \odot \boldsymbol{\gamma} + \boldsymbol{\beta}
+\end{equation}
+Instantiated with $N_{\text{enc}} = N_{\text{dec}} = 6$, $d_{\text{model}} = 384$, $h = 6$ heads ($d_k = 64$), $d_{\text{ff}} = 1{,}536$, and $V = 8{,}192$ in \texttt{translateme\_kaggle\_trainer.py}, this classical baseline totals \textbf{27,974,144 (27.97M)} trainable parameters. While it reduced validation loss from 4.6013 (6.04M prototype) down to \textbf{2.2957} over 10 epochs on 183,314 pairs, its Post-LN gradient path, small 8k vocabulary, and unbounded attention logits motivated our transition to \texttt{ModernSeq2SeqTransformer}.
+
+\section{Modern 100M+ Transformer Architecture}
+
+The modern architecture in \texttt{ml\_lab/custom\_transformer/modern\_transformer.py} replaces every classical Vaswani sublayer with modern LLM primitives verified across \texttt{rms\_norm.py}, \texttt{rope.py}, \texttt{swiglu.py}, \texttt{modern\_attention.py}, and \texttt{modern\_layers.py}. Figure~\ref{fig:arch_comparison} contrasts the two generations side by side.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{fig2_architecture_comparison.png}
+\caption{Side-by-side comparison of the classical 27.97M Post-LN Vaswani baseline (\texttt{transformer.py}) and the modern 100M+ Pre-LN \texttt{ModernSeq2SeqTransformer} (\texttt{modern\_transformer.py}).}
+\label{fig:arch_comparison}
+\end{figure}
+
+\subsection{Pre-LN Root Mean Square Normalization (\texttt{RMSNorm})}
+Implemented in \texttt{rms\_norm.py}, \texttt{RMSNorm} removes mean-centering and bias shifts from normalization, performing the root-mean-square reduction in FP32 for mixed-precision numerical stability before casting back to the activation dtype:
+\begin{equation}
+\operatorname{RMSNorm}(\mathbf{x}) = \frac{\mathbf{x}}{\operatorname{RMS}(\mathbf{x})} \odot \boldsymbol{\gamma}, \qquad
+\operatorname{RMS}(\mathbf{x}) = \sqrt{\frac{1}{d}\sum_{j=1}^{d} x_j^2 + \epsilon}, \quad \epsilon = 10^{-6}
+\end{equation}
+Placed in Pre-LN order before every self-attention, cross-attention, and feed-forward block—plus final encoder and decoder norms (\texttt{encoder\_final\_norm}, \texttt{decoder\_final\_norm})—\texttt{RMSNorm} preserves an unattenuated residual gradient highway across deep 8-layer stacks.
+
+\subsection{Rotary Position Embeddings (\texttt{RoPE})}
+Implemented in \texttt{rope.py}, \texttt{RotaryEmbedding} replaces additive absolute positional vectors with multiplicative 2D orthogonal rotations applied directly to per-head queries and keys ($\mathbf{q}, \mathbf{k} \in \mathbb{R}^{B \times h \times L \times d_k}$). For head dimension $d_k = 64$, base frequency $\theta = 10{,}000.0$, and pair index $i \in \{0, 1, \dots, d_k/2 - 1\}$, angular frequencies are $\omega_i = \theta^{-2i / d_k}$. At sequence offset $m$ (supporting cached decode offsets $m = \text{past\_len}$), each adjacent coordinate pair $(x_{2i}, x_{2i+1})$ undergoes a 2D rotation:
+\begin{equation}
+\begin{bmatrix} x'_{2i} \\ x'_{2i+1} \end{bmatrix}
+=
+\begin{bmatrix}
+\cos(m\omega_i) & -\sin(m\omega_i) \\
+\sin(m\omega_i) & \cos(m\omega_i)
+\end{bmatrix}
+\begin{bmatrix} x_{2i} \\ x_{2i+1} \end{bmatrix}
+\label{eq:rope}
+\end{equation}
+Because rotation matrices satisfy $\mathbf{R}_m^\top \mathbf{R}_n = \mathbf{R}_{n-m}$, the dot product $\langle \mathbf{R}_m \mathbf{q}_m, \mathbf{R}_n \mathbf{k}_n \rangle = \mathbf{q}_m^\top \mathbf{R}_{n-m} \mathbf{k}_n$ depends strictly on relative token separation $n-m$, preserving vector norm ($\|\mathbf{R}_m \mathbf{q}\|_2 = \|\mathbf{q}\|_2$) and enabling dynamic buffer expansion if sequences exceed \texttt{rope\_max\_seq\_len=4096}. Consistent with \texttt{modern\_layers.py}, RoPE is applied to encoder and decoder self-attention (\texttt{use\_rope=True}) and disabled on cross-attention (\texttt{use\_rope=False}), where source and target indices inhabit distinct syntactic coordinate spaces.
+
+\subsection{QK-Norm and PyTorch Fused SDPA with KV-Caching}
+In \texttt{modern\_attention.py}, queries and keys are projected without bias ($\mathbf{W}_q, \mathbf{W}_k, \mathbf{W}_v, \mathbf{W}_o \in \mathbb{R}^{d_{\text{model}} \times d_{\text{model}}}$), reshaped into $h = 12$ heads ($d_k = 64$), and normalized per head via \texttt{RMSNorm} (\texttt{q\_norm}, \texttt{k\_norm}) \emph{before} RoPE and dot-product scoring:
+\begin{equation}
+\tilde{\mathbf{Q}} = \operatorname{RoPE}\!\big(\operatorname{RMSNorm}_Q(\mathbf{X}\mathbf{W}_q)\big), \qquad
+\tilde{\mathbf{K}} = \operatorname{RoPE}\!\big(\operatorname{RMSNorm}_K(\mathbf{X}\mathbf{W}_k)\big)
+\end{equation}
+Normalizing $\mathbf{Q}$ and $\mathbf{K}$ bounds logit variance prior to softmax, preventing attention logit explosion in FP16 training. During training and uninspected inference (\texttt{return\_attn=False}), \texttt{ModernMultiHeadAttention} dispatches directly to PyTorch's fused \texttt{F.scaled\_dot\_product\_attention} (FlashAttention / Memory-Efficient kernel). When \texttt{return\_attn=True} is requested by the Deep Learning Lab, the layer computes explicit FP32 attention probabilities to preserve exact head-level heatmaps.
+
+For autoregressive generation, \texttt{decode\_step\_cached} caches both growing decoder self-attention $(\mathbf{K}_{\text{self}}, \mathbf{V}_{\text{self}})$ (concatenated after RoPE at exact step \texttt{offset}) and static encoder cross-attention $(\mathbf{K}_{\text{cross}}, \mathbf{V}_{\text{cross}})$, reducing per-token decoding complexity from $O(L^2)$ recomputation to $O(L)$.
+
+\subsection{SwiGLU Gated Feed-Forward, LayerScale, and Logit Soft-Capping}
+Implemented in \texttt{swiglu.py}, \texttt{SwiGLU} replaces the classical two-matrix ReLU FFN with a three-matrix bias-free bilinear gated projection ($d_{\text{model}} = 768, d_{\text{ff}} = 2{,}048$):
+\begin{equation}
+\operatorname{SwiGLU}(\mathbf{x}) = \Big(\operatorname{SiLU}(\mathbf{x}\mathbf{W}_{\text{gate}}) \odot (\mathbf{x}\mathbf{W}_{\text{up}})\Big)\mathbf{W}_{\text{down}}, \qquad
+\operatorname{SiLU}(z) = z \cdot \sigma(z) = \frac{z}{1 + e^{-z}}
+\end{equation}
+In \texttt{modern\_layers.py}, each residual branch is scaled by a learnable diagonal \texttt{LayerScale} vector $\boldsymbol{\gamma}_r \in \mathbb{R}^{d_{\text{model}}}$ initialized to $0.1$, and output projections ($\mathbf{W}_o, \mathbf{W}_{\text{down}}$) receive GPT-2/LLaMA-style depth-scaled initialization $1 / \sqrt{2(N_{\text{enc}} + N_{\text{dec}})}$. Finally, output logits pass through Gemma-2 soft-capping ($\text{soft\_cap} = 30.0$):
+\begin{equation}
+\hat{\mathbf{z}} = 30.0 \cdot \tanh\!\left(\frac{\mathbf{z}}{30.0}\right) \in (-30.0, +30.0)
+\end{equation}
+
+\subsection{Asymmetric 8E/4D (113.29M) vs.\ Balanced 6E/6D (111.72M) Parameter Accounting}
+To verify exact parameter counts directly against \texttt{modern\_transformer.py}, we account for every tensor in the production 113.29M Asymmetric (\texttt{modern\_asymmetric\_100m}) and balanced 111.72M \texttt{TranslateMe-V2} (\texttt{modern\_100m}) configurations:
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Shared 3-Way Embedding}: $V \times d_{\text{model}} = 24{,}576 \times 768 = \mathbf{18{,}874{,}368}$ (for $V=16{,}384$: $12{,}582{,}912$).
+    \item \textbf{Per ModernEncoderLayer}: Self-attention $4 \times 768^2 = 2{,}359{,}296$ + SwiGLU $3 \times 768 \times 2{,}048 = 4{,}718{,}592$ + 2 pre-norms ($2 \times 768 = 1{,}536$) + QK-Norm ($2 \times 64 = 128$) + LayerScale $\gamma_1, \gamma_2$ ($2 \times 768 = 1{,}536$) = $\mathbf{7{,}081{,}088}$ parameters. Across 8 encoder layers: $8 \times 7{,}081{,}088 = \mathbf{56{,}648{,}704}$ (+768 final norm).
+    \item \textbf{Per ModernDecoderLayer}: Self-attention ($2{,}359{,}296$) + Cross-attention ($2{,}359{,}296$) + SwiGLU ($4{,}718{,}592$) + 3 pre-norms ($2{,}304$) + 4 QK-Norms ($256$) + 3 LayerScales ($2{,}304$) = $\mathbf{9{,}442{,}048}$ parameters. Across 4 decoder layers: $4 \times 9{,}442{,}048 = \mathbf{37{,}768{,}192}$ (+768 final norm).
+    \item \textbf{Exact Totals}: Production 8E/4D ($V=24{,}576$) = $\mathbf{113{,}292{,}800}$ (113.29M); Balanced 6E/6D ($V=16{,}384$) = $\mathbf{111{,}723{,}264}$ (111.72M); Deep 8E/6D ($V=16{,}384$) = $\mathbf{125{,}885{,}440}$ (125.89M). Figure~\ref{fig:param_breakdown} visualizes this allocation across all six variants implemented in the codebase.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.90\textwidth]{fig7_parameter_breakdown.png}
+\caption{Exact trainable parameter allocation across embedding, encoder, and decoder stacks for all six TranslateMe configurations verified directly via PyTorch.}
+\label{fig:param_breakdown}
+\end{figure}
+
+\section{Deterministic Resumable Training Engine}
+
+The training subsystem (\texttt{ml\_lab/training/resumable\_trainer.py} and \texttt{ml\_lab/kaggle/train\_from\_github.py}) guarantees zero lost compute on preemptible Dual Tesla T4 GPUs through five coordinated mechanisms:
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Graceful Pause and Signal Traps}: Before every batch (or gradient-accumulation boundary in DDP), \texttt{PauseMonitor} / \texttt{check\_pause\_flag()} checks for \texttt{pause.flag} and OS signals (\texttt{SIGINT}, \texttt{SIGTERM}), as well as a wall-clock safety limit (\texttt{--max\_run\_minutes 680}, i.e., 11h\,20m prior to Kaggle's 12h kill). Under multi-GPU DDP, rank~0 broadcasts the pause flag via \texttt{dist.broadcast} so all ranks exit without NCCL deadlocks.
+    \item \textbf{Atomic Checkpointing and Complete State Restoration}: Checkpoints are written to \texttt{checkpoint\_latest.pt.tmp} and promoted via POSIX atomic \texttt{os.replace}. Each full checkpoint persists \texttt{epoch}, \texttt{epoch\_batch\_idx}, \texttt{global\_step}, \texttt{best\_val\_loss}, \texttt{model\_state\_dict}, \texttt{optimizer\_state\_dict}, \texttt{scheduler\_state\_dict}, \texttt{scaler\_state\_dict}, \texttt{train\_loss\_history}, \texttt{val\_loss\_history}, and complete \texttt{rng\_state} (\texttt{torch.get\_rng\_state()}, CUDA RNG, Python \texttt{random}, NumPy). Best validation checkpoints simultaneously export a lightweight inference-only \texttt{checkpoint\_best.pt} omitting optimizer moments.
+    \item \textbf{Deterministic Length-Bucketed Batching}: \texttt{LengthBucketBatchSampler} and \texttt{DistributedBucketBatchSampler} sort mega-batches of 4,096 samples by total sequence length using deterministic seed $(\text{seed} + \text{epoch})$ and pack micro-batches up to \texttt{max\_tokens=3600} per T4 GPU (\texttt{max\_batch\_size=128}), cutting padding waste from $\sim 65\%$ to $<10\%$ while allowing exact mid-epoch fast-forwarding to \texttt{epoch\_batch\_idx}.
+    \item \textbf{Exact Gradient Accumulation and Token-Weighted Loss}: Micro-batch losses normalize by actual non-padding target tokens $N_{\text{valid}} = \sum \mathbb{I}(y_t \neq \text{pad})$ and divide by \texttt{actual\_chunk\_size} $= \min(G, N_{\text{batches}} - \text{chunk\_start})$ so partial trailing accumulation windows remain unbiased. Training uses label-smoothed cross-entropy ($\epsilon_{\text{ls}} = 0.1$) with optional Z-loss ($\lambda_z = 10^{-4} \cdot (\log\sum_k e^{z_k})^2$ in \texttt{BulletproofTrainer}), while \texttt{evaluate()} computes exact un-smoothed token-weighted cross-entropy across all ranks via \texttt{dist.all\_reduce}.
+    \item \textbf{Smart AdamW Weight Decay and Cosine Warmup}: \texttt{configure\_adamw\_optimizer} exempts all 1D parameters (\texttt{RMSNorm} weights, \texttt{LayerScale} $\gamma$, biases) from weight decay ($0.01$ applied only to 2D matrices), enables CUDA fused AdamW kernels, and steps \texttt{CosineWarmupScheduler} (linear warmup over 2,000 steps to $\eta_{\text{peak}} = 5\times 10^{-4}$, cosine decay to $0.05\,\eta_{\text{peak}}$).
+\end{enumerate}
+
+\section{Autoregressive Beam Search Decoding and Cross-Attention Extraction}
+
+During inference (\texttt{modern\_transformer.py} and \texttt{custom\_multilingual\_service.py}), \texttt{generate}, \texttt{beam\_search\_decode}, and \texttt{greedy\_decode} combine KV-cached step generation with four decoding safeguards:
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Length-Normalized Beam Search} (\texttt{DEFAULT\_BEAMS=2}): Active hypotheses are ranked by Wu et al.~\cite{wu2016} length-normalized log-probability $\text{Score}(Y) = (\sum_{i=1}^{|Y|} \log P(y_i \mid y_{<i}, \mathbf{x})) / ((5 + |Y|)/6)^{0.6}$, with KV-cache tensors reordered via \texttt{\_select\_past\_kvs} as beams branch and prune.
+    \item \textbf{Anti-Repetition and Script Constraints}: \texttt{\_apply\_decoding\_constraints} enforces repetition penalty $\gamma = 1.15$, 3-gram cycle blocking (\texttt{no\_repeat\_ngram\_size=3}), and foreign-script masking (\texttt{disallowed\_mask}).
+    \item \textbf{Three-Way Batch EOS Clamping}: In batched greedy decoding, finished sequences are masked with \texttt{pad\_idx} using \texttt{torch.where(finished.unsqueeze(1), pad\_idx, next\_tokens)} and cleanly truncated at the first \texttt{<eos>}, preventing post-\texttt{<eos>} token bleeding across variable-length batch items.
+    \item \textbf{Live Cross-Attention Extraction}: When \texttt{return\_attention=True}, \texttt{greedy\_decode} performs a teacher-forced pass over the generated sequence with \texttt{return\_cross\_attn=True} and returns the last decoder layer's $(B, h, T, S)$ cross-attention matrix, which \texttt{custom\_multilingual\_service.py} averages across all $h=12$ heads for interactive heatmap rendering.
+\end{itemize}

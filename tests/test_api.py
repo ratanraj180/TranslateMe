@@ -1,0 +1,320 @@
+"""
+Backend API Tests using FastAPI TestClient
+Tests custom multilingual transformer translation, auto-detection, history, analytics,
+document upload translation, model specs, and Deep Learning Lab endpoints.
+Uses an isolated temporary SQLite database so tests never mutate user history.
+"""
+
+import io
+import os
+import tempfile
+import pytest
+import torch
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from backend.app.main import app
+from backend.app.core.config import settings
+from backend.app.database.session import Base, get_db
+from backend.app.services.custom_multilingual_service import custom_multilingual_engine
+from ml_lab.custom_transformer.modern_transformer import ModernSeq2SeqTransformer, ModernTransformerConfig
+from ml_lab.tokenizer import MultilingualSubwordTokenizer
+
+HAS_REAL_CHECKPOINT = os.path.exists(settings.CHECKPOINT_PATH)
+
+_tmp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_tmp_db.close()
+_test_engine = create_engine(
+    f"sqlite:///{_tmp_db.name}",
+    connect_args={"check_same_thread": False},
+)
+_TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_test_engine)
+Base.metadata.create_all(bind=_test_engine)
+
+
+def _override_get_db():
+    db = _TestingSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+app.dependency_overrides[get_db] = _override_get_db
+
+
+@pytest.fixture(scope="module")
+def api_client():
+    tmp_ckpt_path = None
+    orig_ckpt_path = custom_multilingual_engine.checkpoint_path
+    if not HAS_REAL_CHECKPOINT:
+        tok_path = settings.TOKENIZER_PATH
+        tok = MultilingualSubwordTokenizer.load(tok_path)
+        cfg = ModernTransformerConfig.modern_small(vocab_size=tok.vocab_size)
+        cfg.num_encoder_layers = 2
+        cfg.num_decoder_layers = 2
+        cfg.d_model = 64
+        cfg.n_heads = 4
+        cfg.d_ff = 128
+        model = ModernSeq2SeqTransformer(cfg)
+        tmp_f = tempfile.NamedTemporaryFile(suffix=".pt", delete=False)
+        tmp_f.close()
+        tmp_ckpt_path = tmp_f.name
+        torch.save({
+            "epoch": 0,
+            "global_step": 1,
+            "best_val_loss": 5.0,
+            "model_state_dict": model.state_dict(),
+            "config": {**cfg.__dict__, "model_type": "modern"},
+            "tokenizer_path": tok_path,
+            "train_loss_history": [5.5, 5.0],
+            "val_loss_history": [5.2, 5.0],
+        }, tmp_ckpt_path)
+        custom_multilingual_engine.checkpoint_path = tmp_ckpt_path
+
+    with TestClient(app) as c:
+        yield c
+
+    app.dependency_overrides.clear()
+    _test_engine.dispose()
+    if os.path.exists(_tmp_db.name):
+        os.remove(_tmp_db.name)
+    if tmp_ckpt_path:
+        custom_multilingual_engine.checkpoint_path = orig_ckpt_path
+        custom_multilingual_engine.model = None
+        custom_multilingual_engine.is_loaded = False
+        if os.path.exists(tmp_ckpt_path):
+            os.remove(tmp_ckpt_path)
+
+
+def test_health_endpoint(api_client):
+    response = api_client.get("/api/health")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "healthy"
+    assert data["model_loaded"] is True
+    assert "model_engine" in data
+    assert "device" in data
+    assert "device_type" in data["device"]
+
+
+def test_languages_endpoint(api_client):
+    response = api_client.get("/api/languages")
+    assert response.status_code == 200
+    langs = response.json()
+    assert len(langs) == 4
+    codes = [l["code"] for l in langs]
+    assert set(codes) == {"en", "hi", "ta", "te"}
+    for lang in langs:
+        assert lang["iso"]
+
+
+def test_detect_language_endpoint(api_client):
+    res_hi = api_client.post("/api/detect-language", json={"text": "नमस्ते दुनिया"})
+    assert res_hi.status_code == 200
+    assert res_hi.json()["detected_code"] == "hi"
+
+    res_ta = api_client.post("/api/detect-language", json={"text": "வணக்கம்"})
+    assert res_ta.status_code == 200
+    assert res_ta.json()["detected_code"] == "ta"
+
+
+def test_translate_custom_transformer_and_auto_detect(api_client):
+    response = api_client.post("/api/translate", json={
+        "text": "Hello, how are you today?",
+        "source_language": "en",
+        "target_language": "hi",
+        "num_beams": 2,
+        "return_alternatives": True,
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["original_text"] == "Hello, how are you today?"
+    assert len(data["translated_text"]) > 0
+    assert data["target_language"] == "hi"
+    assert "inference_time" in data
+    assert "Custom Multilingual Transformer" in data["model_name"]
+
+    auto_res = api_client.post("/api/translate", json={
+        "text": "नमस्ते, आज आप कैसे हैं?",
+        "source_language": "auto",
+        "target_language": "en",
+        "num_beams": 1,
+    })
+    assert auto_res.status_code == 200
+    auto_data = auto_res.json()
+    assert auto_data["source_language"] == "hi"
+    assert auto_data["detected_language"] == "hi"
+    assert auto_data["detected_confidence"] is not None
+    assert "translated_text" in auto_data
+
+
+def test_translate_multilingual_tamil_telugu_and_indic_to_indic(api_client):
+    res_ta = api_client.post("/api/translate", json={
+        "text": "What is your name?",
+        "source_language": "en",
+        "target_language": "ta",
+    })
+    assert res_ta.status_code == 200
+    assert isinstance(res_ta.json()["translated_text"], str)
+
+    res_te = api_client.post("/api/translate", json={
+        "text": "What is your name?",
+        "source_language": "en",
+        "target_language": "te",
+    })
+    assert res_te.status_code == 200
+    assert isinstance(res_te.json()["translated_text"], str)
+
+    res_hi_ta = api_client.post("/api/translate", json={
+        "text": "नमस्ते, आज आप कैसे हैं?",
+        "source_language": "hi",
+        "target_language": "ta",
+    })
+    assert res_hi_ta.status_code == 200
+    assert isinstance(res_hi_ta.json()["translated_text"], str)
+
+
+def test_translate_validation_errors(api_client):
+    response = api_client.post("/api/translate", json={
+        "text": "Hello world",
+        "source_language": "fr",
+        "target_language": "hi",
+    })
+    assert response.status_code == 400
+    assert "not supported" in response.json()["detail"].lower()
+
+
+def test_lab_attention_extraction(api_client):
+    response = api_client.post("/api/lab/attention", json={
+        "text": "Hello, how are you today?",
+        "source_lang": "en",
+        "target_lang": "hi",
+    })
+    assert response.status_code == 200
+    data = response.json()
+    assert "attention_matrix" in data
+    assert len(data["attention_matrix"]) > 0
+    assert "source_tokens" in data
+    assert "target_tokens" in data
+    assert len(data["source_tokens"]) > 0
+    assert len(data["target_tokens"]) == len(data["attention_matrix"])
+    assert data["decoder_layer"] in (2, 4, 6)
+    assert data["num_heads"] in (4, 6, 12)
+
+
+def test_lab_info_real_checkpoint_metrics(api_client):
+    response = api_client.get("/api/lab/info")
+    assert response.status_code == 200
+    data = response.json()
+    ct = data["custom_transformer"]
+    if HAS_REAL_CHECKPOINT:
+        assert ct["parameters"] in (113292800, 27974144)
+        assert ct["encoder_layers"] in (6, 8)
+        assert ct["decoder_layers"] in (4, 6)
+        assert ct["shared_vocab_size"] in (8192, 24576)
+    else:
+        assert ct["parameters"] > 0
+    assert len(ct["training_curve"]) > 0
+    assert ct["best_val_loss"] is not None
+    assert data["evaluation_benchmark"] is not None
+    assert len(data["evaluation_benchmark"]) >= 12
+
+
+def test_model_specs_endpoint(api_client):
+    response = api_client.get("/api/model/info")
+    assert response.status_code == 200
+    data = response.json()
+    assert "TranslateMe" in data["model_name"]
+    assert "Multilingual Transformer" in data["model_name"]
+    if HAS_REAL_CHECKPOINT:
+        assert any(p in data["parameters"] for p in ("113,292,800", "27,974,144"))
+        assert data["layers"] in (6, 8)
+        assert data["encoder_layers"] in (6, 8)
+        assert data["decoder_layers"] in (4, 6)
+    assert data["checkpoint_size_mb"] > 0
+
+
+def test_document_translate_endpoint(api_client):
+    txt_bytes = b"Hello, how are you today?\n\nWhat is your name?"
+    res = api_client.post(
+        "/api/document/translate",
+        files={"file": ("sample.txt", io.BytesIO(txt_bytes), "text/plain")},
+        data={"source_language": "en", "target_language": "hi"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["filename"] == "sample.txt"
+    assert data["total_paragraphs"] == 2
+    assert data["translated_paragraphs"] == 2
+    assert data["truncated"] is False
+    assert data["source_language"] == "en"
+    assert data["target_language"] == "hi"
+    assert isinstance(data["translated_text"], str)
+
+
+def test_history_and_analytics_flow(api_client):
+    # Ensure at least two history entries exist regardless of test execution order
+    for text, src, tgt in [("Hello", "en", "hi"), ("What is your name?", "en", "ta")]:
+        post_res = api_client.post("/api/translate", json={
+            "text": text,
+            "source_language": src,
+            "target_language": tgt,
+            "num_beams": 1,
+        })
+        assert post_res.status_code == 200
+
+    res = api_client.get("/api/history?limit=10")
+    assert res.status_code == 200
+    items = res.json()
+    assert isinstance(items, list)
+    assert len(items) >= 2
+    assert items[0]["created_at"].endswith("+00:00") or items[0]["created_at"].endswith("Z")
+
+    item_id = items[0]["id"]
+    del_res = api_client.delete(f"/api/history/{item_id}")
+    assert del_res.status_code == 200
+
+    ana_res = api_client.get("/api/analytics")
+    assert ana_res.status_code == 200
+    ana = ana_res.json()
+    assert ana["total_translations"] >= 1
+    assert ana["active_directions_count"] >= 1
+    assert ana["unique_languages_count"] >= 2
+    assert len(ana["top_language_pairs"]) >= 1
+
+
+def test_api_returns_503_when_model_unloaded(api_client):
+    orig_model = custom_multilingual_engine.model
+    orig_loaded = custom_multilingual_engine.is_loaded
+    orig_ckpt = custom_multilingual_engine.checkpoint_path
+    try:
+        custom_multilingual_engine.model = None
+        custom_multilingual_engine.is_loaded = False
+        custom_multilingual_engine.checkpoint_path = "/nonexistent/checkpoint.pt"
+
+        res_t = api_client.post("/api/translate", json={
+            "text": "Hello",
+            "source_language": "en",
+            "target_language": "hi",
+        })
+        assert res_t.status_code == 503
+
+        res_a = api_client.post("/api/lab/attention", json={
+            "text": "Hello",
+            "source_lang": "en",
+            "target_lang": "hi",
+        })
+        assert res_a.status_code == 503
+
+        res_d = api_client.post(
+            "/api/document/translate",
+            files={"file": ("sample.txt", io.BytesIO(b"Hello"), "text/plain")},
+            data={"source_language": "en", "target_language": "hi"},
+        )
+        assert res_d.status_code == 503
+    finally:
+        custom_multilingual_engine.model = orig_model
+        custom_multilingual_engine.is_loaded = orig_loaded
+        custom_multilingual_engine.checkpoint_path = orig_ckpt

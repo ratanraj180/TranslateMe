@@ -1,0 +1,42 @@
+{
+  "status": "OPTIMAL_100M_VERIFIED",
+  "total_directional_train": 18000,
+  "total_directional_val": 1000,
+  "total_directional_test": 1000,
+  "total_dataset_pairs": 20000,
+  "directions": {
+    "en-hi": {
+      "train": 4500,
+      "val": 250,
+      "test": 250
+    },
+    "hi-en": {
+      "train": 4500,
+      "val": 250,
+      "test": 250
+    },
+    "en-ta": {
+      "train": 2250,
+      "val": 125,
+      "test": 125
+    },
+    "ta-en": {
+      "train": 2250,
+      "val": 125,
+      "test": 125
+    },
+    "en-te": {
+      "train": 2250,
+      "val": 125,
+      "test": 125
+    },
+    "te-en": {
+      "train": 2250,
+      "val": 125,
+      "test": 125
+    }
+  },
+  "normalization": "Unicode NFC + Length Ratio (0.33 <= ratio <= 3.0)",
+  "source": "AI4Bharat Samanantar (IIT Madras) Parquet Shards",
+  "record_level_isolation": "100% strict - zero train/val/test overlap"
+}

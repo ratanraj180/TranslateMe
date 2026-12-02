@@ -1,0 +1,63 @@
+\chapter{Literature Survey}
+
+\section{Statistical MT to Sequence-to-Sequence Neural Machine Translation}
+
+Early data-driven translation systems relied on phrase-based Statistical Machine Translation (SMT), combining noisy-channel translation models with $n$-gram target language models and minimum error-rate training. While effective for local lexical reordering, SMT struggled with long-distance syntactic dependencies between typologically distant families such as SVO English and SOV Indic languages.
+
+Sutskever et al.~\cite{sutskever2014} and Cho et al.~\cite{cho2014} introduced Sequence-to-Sequence (Seq2Seq) neural networks, encoding a variable-length source sequence into a fixed-dimensional hidden vector using Long Short-Term Memory (LSTM) or Gated Recurrent Unit (GRU) cells before decoding the target string autoregressively. Because compressing an entire sentence into a single fixed vector created an information bottleneck on longer inputs, Bahdanau et al.~\cite{bahdanau2015} and Luong et al.~\cite{luong2015} formulated soft attention mechanisms, enabling the decoder at each step $t$ to dynamically compute a weighted context vector over all encoder hidden states.
+
+Vaswani et al.~\cite{vaswani2017} eliminated recurrence altogether in \emph{Attention Is All You Need}, demonstrating that stacked Multi-Head Self-Attention and Cross-Attention blocks equipped with sinusoidal positional encodings and Post-LN residual connections outperform recurrent models in both translation quality and training parallelism. However, the original 2017 formulation relies on Post-LN LayerNorm, unbounded dot-product scoring, ReLU feed-forward layers, and absolute positional embeddings—design choices that subsequent large-scale Transformer research has substantially modernized.
+
+\section{Multilingual NMT and Language Control Tokens}
+
+Training separate pairwise models for $K$ languages requires $K(K-1)$ independent networks (12 models for 4 languages), precluding cross-lingual parameter sharing. Johnson et al.~\cite{johnson2017} demonstrated that a single shared Encoder-Decoder Transformer can perform many-to-many multilingual translation—including zero-shot directions—simply by prepending an artificial target-language control token (e.g., \texttt{<2hi>}, \texttt{<2ta>}) to the input stream. This paradigm allows shared encoder representations across diverse scripts while conditioning decoder generation on the target control tag.
+
+Large-scale multilingual foundation models subsequently expanded this paradigm. Liu et al.~\cite{liu2020} introduced mBART using multilingual denoising autoencoding over 25 languages, and Costa-juss\`{a} et al.~\cite{costajussa2022} scaled mixture-of-experts multilingual NMT to 200 languages in NLLB-200 alongside the FLORES-200 evaluation suite. On the data side for South Asian languages, Tiedemann~\cite{tiedemann2012} curated the OPUS parallel repository (including Tatoeba and TED2020), while Gowda et al.~\cite{gowda2022} released \textbf{AI4Bharat Samanantar}, the largest publicly available parallel corpus across 11 Indic languages (including 10.2M \texttt{en--hi}, 5.3M \texttt{en--ta}, and 4.8M \texttt{en--te} pairs). Unlike NLLB-200 or mBART, which require downloading gigabytes of opaque pretrained weights, TranslateMe utilizes Samanantar and OPUS solely as raw parallel text to train an independent 113.29M Transformer from random initialization.
+
+\section{Modern Architectural Primitives}
+
+Recent advances in large-scale Transformer engineering (2019--2024) identified key replacements for the 2017 Vaswani sublayers that directly improve deep-network gradient flow, convergence per FLOP, and numerical stability:
+
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Pre-LN and RMSNorm}: Xiong et al.~\cite{xiong2020} analyzed Pre-LN versus Post-LN optimization, proving that moving normalization before the sublayer preserves bounded gradient norms without requiring delicate warmup tuning. Zhang and Sennrich~\cite{zhang2019} proposed Root Mean Square Layer Normalization (\texttt{RMSNorm}), removing the mean-centering subtraction and bias shift of standard \texttt{LayerNorm} under the re-scaling invariance hypothesis, cutting normalization overhead while preserving stabilization.
+    \item \textbf{Rotary Position Embeddings (RoPE)}: Su et al.~\cite{su2021} introduced \texttt{RoPE}, encoding token positions by rotating 2D sub-planes of query and key vectors by position-dependent angles $m\theta_i$. Because $\langle \mathbf{R}_m \mathbf{q}, \mathbf{R}_n \mathbf{k} \rangle$ depends strictly on relative displacement $(m-n)$, RoPE naturally captures relative distance without trainable position tables and extrapolates gracefully across sequence lengths.
+    \item \textbf{SwiGLU Gated Feed-Forward Networks}: Shazeer~\cite{shazeer2020} evaluated Gated Linear Unit variants in Transformers, showing that \texttt{SwiGLU} ($\text{SiLU}(\mathbf{x}\mathbf{W}_{\text{gate}}) \odot (\mathbf{x}\mathbf{W}_{\text{up}})$ projected via $\mathbf{W}_{\text{down}}$) consistently outperforms standard ReLU and GELU FFNs per parameter budget when hidden dimension $d_{\text{ff}}$ is scaled by $\frac{2}{3} \cdot 4 d_{\text{model}}$.
+    \item \textbf{QK-Norm, LayerScale, and Logit Soft-Capping}: Dehghani et al.~\cite{dehghani2023} showed that normalizing queries and keys with LayerNorm/RMSNorm prior to dot-product scoring (\texttt{QK-Norm}) prevents attention entropy collapse and training divergence at scale. Touvron et al.~\cite{touvron2021} introduced \texttt{LayerScale} (learnable per-channel diagonal scaling $\gamma \approx 0.1$ on residual branches) to stabilize deep Transformer stacks, while Gemma-2~\cite{gemmateam2024} applied smooth hyperbolic tangent soft-capping ($c \tanh(\mathbf{z}/c)$) to bound logit magnitudes.
+    \item \textbf{Fused FlashAttention / SDPA and Asymmetric Stacks}: Dao et al.~\cite{dao2022} demonstrated IO-aware exact attention tiling (\texttt{FlashAttention}), avoiding materialization of $O(N^2)$ attention matrices in GPU HBM—integrated natively in PyTorch~2.x via \texttt{F.scaled\_dot\_product\_attention}. Furthermore, Kasai et al.~\cite{kasai2021} established that \emph{Deep Encoder, Shallow Decoder} asymmetric NMT architectures match or exceed balanced stacks in BLEU while substantially accelerating autoregressive decoding, directly motivating TranslateMe's 8-Encoder / 4-Decoder production design.
+\end{itemize}
+
+\section{Subword Tokenization, Weight Tying, and Evaluation Standards}
+
+Open-vocabulary NMT relies on subword segmentation to balance vocabulary size against OOV coverage. Sennrich et al.~\cite{sennrich2016} adapted Byte-Pair Encoding (BPE) to iteratively merge frequent character/subword pairs, while Wang et al.~\cite{wang2020} introduced Byte-Level BPE (BBPE), operating over UTF-8 byte alphabets so that any Unicode character in Latin, Devanagari, Tamil, or Telugu is guaranteed lossless representation with zero \texttt{<unk>} failures when paired with canonical Unicode NFC normalization.
+
+Press and Wolf~\cite{press2017} proved that tying input token embeddings with the output softmax projection matrix improves language modeling perplexity while cutting vocabulary parameter overhead by 50\% (or 66.7\% in three-way encoder/decoder/output tying). For decoding, Wu et al.~\cite{wu2016} formulated length-normalized beam search scoring with $\text{LP}(L) = ((5 + L)/6)^\alpha$ ($\alpha = 0.6$) to eliminate short-sequence bias. For rigorous evaluation, Post~\cite{post2018} standardized \textbf{SacreBLEU}~\cite{papineni2002} to prevent inconsistent tokenization artifacts across BLEU reports, while Popovi\'{c}~\cite{popovic2015,popovic2017} introduced \textbf{chrF} and \textbf{chrF++}, combining character $n$-grams ($n=1\dots 6$) with word unigrams/bigrams to accurately measure morphological and stem fidelity in agglutinative languages such as Tamil and Telugu.
+
+\section{Summary of Research Gaps}
+
+Table~\ref{tab:lit_gaps} synthesizes the methodological landscape across classical NMT baselines, modern pretrained multilingual models, and the specific architectural and engineering resolutions implemented in TranslateMe.
+
+\begin{table}[htbp]
+\centering
+\caption{Comparative synthesis of existing NMT approaches and TranslateMe's architectural resolutions.}
+\label{tab:lit_gaps}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{0.92}
+\begin{tabularx}{\textwidth}{@{}l l X X@{}}
+\toprule
+\textbf{Approach / Work} & \textbf{Paradigm} & \textbf{Key Limitation / Gap} & \textbf{TranslateMe Resolution} \\
+\midrule
+Vaswani et al.~\cite{vaswani2017} & Classical Post-LN Transformer & Post-LN gradient attenuation; unbounded $QK^T$ logits; ReLU FFN; absolute sinusoidal PE. & Pre-LN \texttt{RMSNorm}, \texttt{QK-Norm}, \texttt{SwiGLU}, \texttt{RoPE}, LayerScale, Soft-Cap, fused \texttt{SDPA}. \\
+\addlinespace[0.3em]
+Johnson et al.~\cite{johnson2017} & Multilingual Tagging & Symmetric encoder/decoder slows Indic generation; lacks foreign-script decoding guard. & Asymmetric 8E/4D stack + \texttt{<2lang>} prefix + target script vocabulary mask. \\
+\addlinespace[0.3em]
+Sennrich et al.~\cite{sennrich2016} & Character-Level BPE & Unseen Unicode diacritics/conjuncts trigger \texttt{<unk>} tokens across Indic scripts. & Unicode NFC normalization + ByteLevel BPE ($V=24{,}576$) with lossless byte fallback. \\
+\addlinespace[0.3em]
+NLLB-200 / mBART~\cite{costajussa2022,liu2020} & Pretrained Foundation Models & Black-box weights (600M+); hides training dynamics; prevents architectural ownership. & 100\% from-scratch PyTorch training verified by automated repository purity tests. \\
+\addlinespace[0.3em]
+Standard Training Scripts & Epoch-Only Checkpointing & Preemptible cloud GPU timeouts lose mid-epoch compute or corrupt non-atomic checkpoints. & Atomic \texttt{.tmp} $\rightarrow$ \texttt{os.replace}, \texttt{pause.flag}, \texttt{SIGINT} traps, full RNG/optimizer resume. \\
+\addlinespace[0.3em]
+Offline Research Repos & CLI / Static Notebooks & No interactive serving, live attention inspection, or document translation pipeline. & FastAPI + SQLite + PyMuPDF + React~18 UI with live 12-head cross-attention heatmaps. \\
+\bottomrule
+\end{tabularx}
+\end{table}

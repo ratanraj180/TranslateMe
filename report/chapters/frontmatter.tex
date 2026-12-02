@@ -1,0 +1,157 @@
+% ==============================================================================
+% TITLE PAGE
+% ==============================================================================
+\begin{titlepage}
+\thispagestyle{empty}
+\begin{center}
+
+\vspace*{0.2cm}
+{\large\bfseries \ProjectTitle \par}
+
+\vspace{1.0cm}
+{\normalsize
+Project Report Submitted to the\\
+\UniversityName, Andhra Pradesh\\
+for the partial fulfillment of the requirements to award the degree of
+\par}
+
+\vspace{0.8cm}
+{\bfseries \DegreeName\\
+in\\
+\ProgramName\\
+\SchoolName \par}
+
+\vspace{0.8cm}
+{\normalsize submitted by \par}
+\vspace{0.4cm}
+{\bfseries \StudentOne \par}
+{\bfseries \StudentTwo \par}
+
+\vspace{0.8cm}
+{\normalsize Under the Guidance of \par}
+\vspace{0.35cm}
+{\bfseries \GuideName}\\
+{\normalsize \GuideTitle \par}
+
+\vspace{1.2cm}
+\begin{center}
+\fbox{\parbox[c][2.2cm][c]{5.2cm}{\centering\small\textbf{SRM UNIVERSITY-AP}\\Department of Computer Science \& Engineering}}
+\end{center}
+
+\vfill
+{\bfseries Department of Computer Science \& Engineering}\\
+{\normalsize \UniversityName}\\
+{\normalsize \UniversityAddress}\\
+{\normalsize \SubmissionDate \par}
+
+\end{center}
+\end{titlepage}
+
+% ==============================================================================
+% DECLARATION
+% ==============================================================================
+\clearpage
+\thispagestyle{empty}
+\begin{center}
+{\Large\bfseries DECLARATION \par}
+\end{center}
+\vspace{0.6cm}
+
+\noindent I/We undersigned hereby declare that the project report \textbf{\ProjectTitleMixed} submitted for partial fulfillment of the requirements for the award of the degree of \DegreeName\ in the Department of \ProgramName, \UniversityName, is a bonafide work done by us under the supervision of \textbf{\GuideName}. This submission represents our ideas in our own words and where ideas or words of others have been included, we have adequately and accurately cited and referenced the original sources. We also declare that we have adhered to ethics of academic honesty and integrity and have not misrepresented or fabricated any data or idea or fact or source in our submission. I/We understand that any violation of the above will be a cause for disciplinary action by the institute and/or the University and can also evoke penal action from the sources which have thus not been properly cited or from whom proper permission has not been obtained. This report has not previously formed the basis for the award of any degree of any other University or Institute.
+
+\vspace{1.5cm}
+\noindent
+\begin{tabular}{@{}ll@{\hspace{1.4cm}}ll@{}}
+Place & : Amaravati & Date & : \SubmissionDate \\[0.7cm]
+Name of student & : \StudentOneName & Signature & : .................................... \\[0.5cm]
+Name of student & : \StudentTwo & Signature & : .................................... \\
+\end{tabular}
+
+% ==============================================================================
+% BONAFIDE CERTIFICATE
+% ==============================================================================
+\clearpage
+\thispagestyle{empty}
+\begin{center}
+{\bfseries DEPARTMENT OF COMPUTER SCIENCE \& ENGINEERING}\\
+{\large\bfseries \UniversityName}\\
+{\small \UniversityAddress \par}
+\vspace{1.0cm}
+{\Large\bfseries BONAFIDE CERTIFICATE \par}
+\end{center}
+\vspace{0.6cm}
+
+\noindent This is to certify that the report entitled \textbf{\ProjectTitleMixed} submitted by \textbf{\StudentOneName} (\StudentOneReg) and \textbf{\StudentTwo} to \UniversityName\ in partial fulfillment of the requirements for the award of the Degree of \DegreeName\ in the Department of \ProgramName\ is a bonafide record of the project work carried out under my guidance and supervision. This report in any form has not been submitted to any other University or Institute for any purpose.
+
+\vspace{1.8cm}
+\noindent
+\begin{minipage}[t]{0.47\textwidth}
+\textbf{Project Guide / Supervisor}\\[0.5cm]
+Name: \textbf{\GuideName}\\[0.5cm]
+Signature: ..............................\\[0.4cm]
+\GuideTitle\\
+Dept.\ of Computer Science \& Engineering\\
+\UniversityName
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.47\textwidth}
+\textbf{Head of the Department}\\[0.5cm]
+Name: \textbf{\HodName}\\[0.5cm]
+Signature: ..............................\\[0.4cm]
+\HodTitle\\
+Dept.\ of Computer Science \& Engineering\\
+\UniversityName
+\end{minipage}
+
+% ==============================================================================
+% ROMAN-NUMBERED FRONT MATTER
+% ==============================================================================
+\clearpage
+\pagenumbering{roman}
+\setcounter{page}{1}
+
+\chapter*{ACKNOWLEDGMENT}
+\addcontentsline{toc}{chapter}{ACKNOWLEDGMENT}
+
+We express our sincere gratitude to everyone who supported the completion of our project on \textbf{\ProjectTitleMixed} in the Department of Computer Science \& Engineering at \UniversityName.
+
+Our deepest appreciation goes to our project guide, \textbf{\GuideName}, \GuideTitle\ in the Department of Computer Science \& Engineering, \UniversityName, whose continuous technical feedback, critical review of our mathematical formulations, and insistence on rigorous zero-leakage empirical evaluation kept the research honest and reproducible from first principles.
+
+We also thank \textbf{\HodName}, \HodTitle, Department of Computer Science \& Engineering, and the \SchoolName, \UniversityName, for providing the academic environment, computing infrastructure, and scholarly framework required to investigate deep sequence-to-sequence modeling and full-stack deployment.
+
+Finally, we are grateful to our peers, friends, and families for their encouragement and patience throughout the iterations of model scaling, cloud GPU checkpoint debugging, automated test engineering, and manuscript preparation.
+
+\vspace{1.0cm}
+\begin{flushright}
+\textbf{\StudentOneName} (Reg.\ No.\ \StudentOneReg)\\
+\textbf{\StudentTwo}\\[0.2cm]
+Department of Computer Science \& Engineering\\
+\UniversityName, Amaravati
+\end{flushright}
+
+% ==============================================================================
+% ABSTRACT
+% ==============================================================================
+\clearpage
+\chapter*{ABSTRACT}
+\addcontentsline{toc}{chapter}{ABSTRACT}
+
+Contemporary multilingual Neural Machine Translation (NMT) applications frequently wrap opaque, externally pretrained foundation checkpoints such as NLLB-200 or mBART, obscuring architectural ownership, training dynamics, and script-level tokenization behavior. This project presents \textbf{TranslateMe}, an end-to-end Multilingual NMT system implemented and trained completely from random parameter initialization in pure PyTorch across all 12 translation directions connecting English (\texttt{en}), Hindi (\texttt{hi}), Tamil (\texttt{ta}), and Telugu (\texttt{te}), without any pretrained weights or Hugging Face model classes.
+
+To resolve gradient degradation, attention logit spikes, and subword fragmentation across Indo-Aryan (Devanagari) and Dravidian (Tamil, Telugu) scripts, TranslateMe progresses from a classical 27.97M-parameter Post-LN Transformer baseline (\texttt{Seq2SeqTransformer}, reaching 2.2957 validation loss on 183,314 pairs) to a modern 100M+-scale architecture (\texttt{ModernSeq2SeqTransformer}). The modern design integrates Pre-LN Root Mean Square Normalization (\texttt{RMSNorm}), Rotary Position Embeddings (\texttt{RoPE}), SwiGLU bilinear gated feed-forward networks, per-head \texttt{QK-Norm}, residual LayerScale ($\gamma=0.1$), Gemma-2 logit soft-capping ($\pm 30.0$), PyTorch fused Scaled Dot-Product Attention (\texttt{SDPA}), $O(L)$ KV-cached decoding, and three-way tied embeddings. We specify both a balanced 111.72M (6E/6D, $V=16{,}384$) \texttt{TranslateMe-V2} variant and an asymmetric 113.29M (8E/4D, $V=24{,}576$, $d_{\text{model}}=768$, 12 heads) production model trained on cluster-isolated AI4Bharat Samanantar and OPUS Tatoeba corpora using a ByteLevel BPE tokenizer with canonical Unicode NFC normalization and \texttt{<2lang>} control tags.
+
+For preemptible Kaggle Dual Tesla T4 GPUs, we engineer a deterministic resumable Distributed Data Parallel (\texttt{DDP}) trainer (\texttt{resumable\_trainer.py} and \texttt{train\_from\_github.py}) featuring \texttt{pause.flag} touch-file interruption, \texttt{SIGINT}/\texttt{SIGTERM} traps, atomic checkpointing, full optimizer/scaler/RNG restoration, and length-bucketed batching. Across 5 epochs (137,500 optimizer steps), the 113.29M model achieves a validation cross-entropy loss of \textbf{1.0593} and attains a held-out mean \textbf{chrF++ of 43.71} (up to 65.19 on \texttt{hi$\rightarrow$en}) and mean \textbf{SacreBLEU of 10.26} (up to 34.22 on \texttt{hi$\rightarrow$en}) with 0.0\% empty or repetitive outputs. The trained model is deployed via a containerized FastAPI, SQLite, PyMuPDF, and React~18 + TypeScript web platform exposing live cross-attention heatmaps, verified by 50/50 passing automated tests.
+
+% ==============================================================================
+% TABLE OF CONTENTS, LIST OF TABLES, LIST OF FIGURES
+% ==============================================================================
+\clearpage
+\tableofcontents
+
+\clearpage
+\addcontentsline{toc}{chapter}{LIST OF TABLES}
+\listoftables
+
+\clearpage
+\addcontentsline{toc}{chapter}{LIST OF FIGURES}
+\listoffigures

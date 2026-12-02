@@ -1,0 +1,93 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.venv
+venv/
+ENV/
+
+# Model Weights and Checkpoints
+models/pretrained/*
+!models/pretrained/.gitkeep
+models/checkpoints/*
+!models/checkpoints/.gitkeep
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.onnx
+ml_lab/checkpoints/legacy_28m/
+
+# Compiled Frontend Distribution
+!frontend/dist/
+!frontend/dist/**
+
+# Datasets
+datasets/raw/*
+!datasets/raw/.gitkeep
+datasets/processed/*
+!datasets/processed/.gitkeep
+ml_lab/datasets/raw_downloads/
+ml_lab/kaggle/output/
+ml_lab/kaggle/dataset/*.gz
+*.csv
+*.tsv
+*.parquet
+*.jsonl
+!ml_lab/datasets/processed/*.jsonl
+
+# Database
+*.db
+*.sqlite3
+backend/translateme.db
+lingua_ai.db
+
+# Logs, Test Caches & Build Artifacts
+*.log
+.pytest_cache/
+*.tsbuildinfo
+*.aux
+*.lof
+*.lot
+*.out
+*.toc
+test_sec.docx
+evaluation/results/*.png
+evaluation/results/*.json
+
+# Node & Frontend
+node_modules/
+frontend/node_modules/
+# frontend/dist/
+!frontend/dist/
+!frontend/dist/**
+frontend/.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS & IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+.env

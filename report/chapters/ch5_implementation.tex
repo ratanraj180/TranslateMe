@@ -1,0 +1,149 @@
+\chapter{Implementation Details}
+
+\section{Software Architecture and Repository Layout}
+
+TranslateMe is structured into four modular subsystems—Deep Learning Research Lab (\texttt{ml\_lab/}), FastAPI Serving Layer (\texttt{backend/}), React~18 Frontend (\texttt{frontend/}), and Automated Verification (\texttt{tests/})—alongside architectural and audit documentation (\texttt{docs/}). Figure~\ref{fig:system_pipeline} illustrates the complete end-to-end data, training, and serving pipeline.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{fig1_system_pipeline.png}
+\caption{End-to-end TranslateMe architecture spanning parallel corpus curation, ByteLevel BPE tokenization, 113.29M asymmetric Transformer training, deterministic DDP checkpointing, and FastAPI + React/Vite serving.}
+\label{fig:system_pipeline}
+\end{figure}
+
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{\texttt{ml\_lab/custom\_transformer/}}: Pure-PyTorch sequence-to-sequence models. Contains the modern primitives (\texttt{rms\_norm.py}, \texttt{rope.py}, \texttt{swiglu.py}, \texttt{modern\_attention.py}, \texttt{modern\_layers.py}, \texttt{modern\_transformer.py}) and classical Vaswani baseline modules (\texttt{attention.py}, \texttt{embeddings.py}, \texttt{sublayers.py}, \texttt{encoder.py}, \texttt{decoder.py}, \texttt{feed\_forward.py}, \texttt{transformer.py}).
+    \item \textbf{\texttt{ml\_lab/tokenizer/}}: \texttt{language\_registry.py} defines \texttt{LanguageMeta} and \texttt{SPECIAL\_TOKENS} for \texttt{en}, \texttt{hi}, \texttt{ta}, and \texttt{te}; \texttt{multilingual\_tokenizer.py} wraps Hugging Face Rust \texttt{tokenizers.models.BPE} with NFC normalization and ByteLevel encoding/decoding, persisting \texttt{multilingual\_tokenizer.json} ($V=24{,}576$).
+    \item \textbf{\texttt{ml\_lab/datasets/}}: \texttt{data\_pipeline.py} implements Unicode NFC cleaning, length-ratio filtering, and deduplication; \texttt{curated\_corpus.py} defines the 40-record 4-way benchmark (32 train, 4 val, 4 held-out test); \texttt{build\_100m\_dataset.py} streams AI4Bharat Samanantar Parquet shards and OPUS Tatoeba archives with English-pivot clustering and strict cluster-level 94/3/3 splits for all 12 directions.
+    \item \textbf{\texttt{ml\_lab/training/} and \texttt{ml\_lab/kaggle/}}: \texttt{resumable\_trainer.py} provides \texttt{BulletproofTrainer}, \texttt{CosineWarmupScheduler}, and \texttt{LengthBucketBatchSampler}; \texttt{train\_from\_github.py} and \texttt{translateme\_100m\_kaggle\_trainer.py} implement multi-GPU DDP and DataParallel Kaggle training pipelines, while \texttt{translateme\_kaggle\_trainer.py} houses the 27.97M classical Kaggle trainer.
+    \item \textbf{\texttt{ml\_lab/evaluation/}}: \texttt{metrics.py} computes SacreBLEU, chrF++, latency, and character throughput; \texttt{leakage\_audit.py} verifies 0.00\% exact, fuzzy, cross-direction, and tokenizer overlap; \texttt{evaluate.py} runs the 12-direction held-out benchmark and writes JSON, CSV, Markdown, JSONL, and PNG reports under \texttt{ml\_lab/evaluation/results/}.
+    \item \textbf{\texttt{backend/app/}} and \textbf{\texttt{frontend/src/}}: FastAPI lifecycle (\texttt{main.py}), REST endpoints (\texttt{api/routes.py}), inference service (\texttt{custom\_multilingual\_service.py}), PyMuPDF parser (\texttt{document\_service.py}), script detector (\texttt{language\_detector.py}), SQLite ORM (\texttt{models/history.py}), and React~18 + TypeScript pages (\texttt{TranslatorPage.tsx}, \texttt{DeepLearningLabPage.tsx}, \texttt{ModelInfoPage.tsx}, \texttt{DocumentTranslatorPage.tsx}, \texttt{HistoryPage.tsx}, \texttt{AnalyticsPage.tsx}, \texttt{VoiceTranslatorPage.tsx}).
+\end{itemize}
+
+\section{Step-by-Step Training and Inference Algorithms}
+
+Algorithms~\ref{alg:ddp_training} and~\ref{alg:beam_search} formalize the two core computational routines verified from \texttt{ml\_lab/kaggle/train\_from\_github.py}, \texttt{ml\_lab/training/resumable\_trainer.py}, and \texttt{ml\_lab/custom\_transformer/modern\_transformer.py}.
+
+\begin{algorithm}[htbp]
+\caption{Deterministic Resumable DDP Training Loop (\texttt{train\_from\_github.py})}
+\label{alg:ddp_training}
+\small
+\begin{algorithmic}[1]
+\Require Pre-tokenized caches $(D_{\text{train}}, D_{\text{val}})$, tokenizer ($V=24{,}576$), model $\mathcal{M}_\theta$, epochs $E=5$, gradient accumulation $G=2$, max run minutes $T_{\max}=680$.
+\State Initialize \texttt{DistributedBucketBatchSampler} ($\text{max\_tokens}=3600$, $\text{seed}=42$), \texttt{configure\_adamw\_optimizer} (2D weight decay $0.01$, 1D norm/gamma/bias exempt), \texttt{CosineWarmupScheduler}, and AMP \texttt{GradScaler}.
+\If{\texttt{checkpoint\_latest.pt} exists}
+    \State Restore $\theta$, optimizer moments, scheduler step, scaler, RNG states, \texttt{epoch}, \texttt{epoch\_batch\_idx}, and \texttt{global\_step}.
+\EndIf
+\For{$\text{epoch} = \text{start\_epoch}$ \textbf{to} $E - 1$}
+    \State \texttt{train\_sampler.set\_epoch(epoch)}; determine $\text{skip\_until} \gets \text{epoch\_batch\_idx}$.
+    \For{\textbf{each} $(\text{batch\_idx}, B)$ \textbf{in} $\text{train\_loader}$}
+        \If{$\text{batch\_idx} < \text{skip\_until}$} \textbf{continue} \EndIf
+        \If{$\text{batch\_idx} \bmod G = 0$}
+            \State Rank~0 checks \texttt{pause.flag}, \texttt{SIGINT}/\texttt{SIGTERM}, and elapsed $\ge T_{\max}$; broadcasts flag via \texttt{dist.broadcast}.
+            \If{pause requested}
+                \State Rank~0 atomically saves \texttt{checkpoint\_latest.pt.tmp} $\rightarrow$ \texttt{checkpoint\_latest.pt}; \textbf{return}.
+            \EndIf
+        \EndIf
+        \State Compute $N_{\text{valid}} \gets \sum \mathbb{I}(\mathbf{y}_{\text{out}} \neq \text{pad\_idx})$ and $\text{chunk} \gets \min(G, N_{\text{batches}} - \lfloor\text{batch\_idx}/G\rfloor G)$.
+        \State Enable \texttt{model\_engine.no\_sync()} unless at step boundary $((\text{batch\_idx}+1) \bmod G = 0$ or last batch).
+        \State Under \texttt{autocast(FP16/BF16)}, evaluate $\mathbf{z} = \mathcal{M}_\theta(\mathbf{x}, \mathbf{y}_{\text{in}})$ (with soft-cap $30.0$) and sum CE loss $\mathcal{L}_{\text{sum}}$ strictly over non-padding tokens.
+        \State Backpropagate scaled loss $\mathcal{L}_{\text{step}} = (\mathcal{L}_{\text{sum}} / \max(N_{\text{valid}}, 1)) / \text{chunk}$.
+        \If{at step boundary}
+            \State Unscale gradients, clip $\|\nabla_\theta \mathcal{L}\|_2 \le 1.0$, step AdamW and scheduler, increment \texttt{global\_step}.
+            \If{$\text{global\_step} \bmod \text{eval\_every} = 0$}
+                \State Run \texttt{evaluate\_distributed} (reduced via \texttt{dist.all\_reduce}); update \texttt{checkpoint\_best.pt} if improved.
+            \EndIf
+        \EndIf
+    \EndFor
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[htbp]
+\caption{KV-Cached Batched Beam Search with Script Masking (\texttt{modern\_transformer.py})}
+\label{alg:beam_search}
+\small
+\begin{algorithmic}[1]
+\Require Source token tensor $\mathbf{x} \in \mathbb{N}^{1 \times S}$, beam width $k=2$, max length $L_{\max}=96$, prefix $[\langle\text{bos}\rangle, c_{\text{tgt}}]$, repetition penalty $\gamma=1.15$, $n$-gram size $n=3$, length penalty $\alpha=0.6$, foreign script mask $\mathbf{m}_{\text{script}}$.
+\State Encode source once: $\mathbf{M} \gets \operatorname{Encoder}(\mathbf{x}, \mathbf{m}_{\text{src}})$.
+\State Prefill decoder cache via \texttt{decode\_step\_cached}($[\langle\text{bos}\rangle, c_{\text{tgt}}]$, $\mathbf{M}$, $\text{past\_kvs}=\text{None}$).
+\State Apply repetition penalty ($\gamma=1.15$), 3-gram block, and $\mathbf{m}_{\text{script}}$ to last-step logits; select top-$2k$ initial beams and expand $\text{past\_kvs}$.
+\For{$t = 1$ \textbf{to} $L_{\max} - 1$}
+    \State Run single-token \texttt{decode\_step\_cached} for all active beams using cached self-attention and static cross-attention K/V tensors.
+    \State Apply \texttt{\_apply\_decoding\_constraints} to logits; compute $\log \text{softmax}$ and top-$2k$ extensions per beam.
+    \State Move extensions ending in $\langle\text{eos}\rangle$ to \texttt{completed}; retain remaining in \texttt{candidates}.
+    \State Rank hypotheses by $\text{Score}(Y) = \text{raw\_log\_prob}(Y) / \big((5 + |Y|)/6\big)^\alpha$.
+    \If{$|\texttt{completed}| \ge k$ \textbf{and} $\text{worst\_top\_completed} \ge \text{best\_active}$}
+        \State \textbf{break}
+    \EndIf
+    \State Select top-$k$ active beams and reorder KV cache via \texttt{\_select\_past\_kvs}.
+\EndFor
+\State \textbf{return} highest-scoring hypothesis from \texttt{completed} (or active pool if empty).
+\end{algorithmic}
+\end{algorithm}
+
+\section{Architectural and Hyperparameter Specifications}
+
+Table~\ref{tab:hyperparams} consolidates the verified architectural, tokenization, optimization, and inference hyperparameters across all three major model checkpoints documented in the repository.
+
+\begin{table}[htbp]
+\centering
+\caption{Verified architectural, physical, and training specifications extracted from source modules.}
+\label{tab:hyperparams}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}l l X X X@{}}
+\toprule
+\textbf{Category} & \textbf{Parameter} & \textbf{27.97M Baseline} & \textbf{111.72M V2} & \textbf{113.29M Production} \\
+\midrule
+\multirow{7}{*}{Architecture}
+ & Module Class & \texttt{Seq2SeqTransformer} & \texttt{ModernSeq2Seq} & \texttt{ModernSeq2Seq} \\
+ & Enc / Dec Layers & 6 Enc / 6 Dec & 6 Enc / 6 Dec & 8 Enc / 4 Dec \\
+ & Hidden ($d_{\text{model}}$) & 384 & 768 & 768 \\
+ & Heads ($h, d_k$) & 6 ($d_k=64$) & 12 ($d_k=64$) & 12 ($d_k=64$) \\
+ & FFN ($d_{\text{ff}}$) & 1,536 (ReLU) & 2,048 (SwiGLU) & 2,048 (SwiGLU) \\
+ & Norm / Position & Post-LN / Sinusoidal & Pre-LN RMSNorm / RoPE & Pre-LN RMSNorm / RoPE \\
+ & Stability / Tying & Xavier / 3-way tied & QK-Norm, LS=0.1, Cap=30 & QK-Norm, LS=0.1, Cap=30 \\
+\midrule
+\multirow{3}{*}{Tokenizer}
+ & Type / Norm & ByteLevel BPE + NFC & ByteLevel BPE + NFC & ByteLevel BPE + NFC \\
+ & Vocab Size ($|\mathcal{V}|$) & 8,192 & 16,384 & 24,576 \\
+ & Trainable Params & 27,974,144 & 111,723,264 & 113,292,800 \\
+\midrule
+\multirow{6}{*}{Training}
+ & Optimizer & AdamW ($\beta=0.9,0.98$) & Fused AdamW (1D exempt) & Fused AdamW (1D exempt) \\
+ & Peak LR / Warmup & $5\times 10^{-4}$ / $\le 2{,}000$ & $5\times 10^{-4}$ / 2,000 & $5\times 10^{-4}$ / 2,000 \\
+ & LR Schedule & Linear + Cosine & CosineWarmup ($\times 0.05$) & CosineWarmup ($\times 0.05$) \\
+ & Loss / Smooth & NLLLoss ($\epsilon=0.0$) & Token-CE ($\epsilon=0.1$) & Token-CE ($\epsilon=0.1$) \\
+ & Precision / Batch & AMP FP16 / bs=128 & AMP FP16/BF16 / Bucket & 2$\times$T4 DDP / 3,600 tok \\
+ & Progress / Best Val & 10 epochs / 2.2957 & Blueprint Spec & 5 ep (137.5k) / 1.0593 \\
+\midrule
+\multirow{2}{*}{Inference}
+ & Decoding Defaults & Beam $k=2$, $\alpha=0.6$ & Beam $k=2$, $\alpha=0.6$ & Beam $k=2$, $\alpha=0.6$ \\
+ & Safeguards & Script mask, 2-gram & Script mask, 3-gram & Script mask, 3-gram, rep=1.15 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Full-Stack Web Application and Containerization}
+
+\subsection{FastAPI Backend and Persistence Layer}
+The serving entrypoint (\texttt{backend/app/main.py}) initializes SQLite tables via SQLAlchemy (\texttt{translateme.db}), loads the active checkpoint through \texttt{CustomMultilingualEngine.load\_model()} (which auto-detects modern vs.\ classical checkpoints via \texttt{use\_rope} or key inspection), mounts the compiled React SPA from \texttt{frontend/dist/}, and registers REST endpoints in \texttt{backend/app/api/routes.py}:
+\begin{itemize}[leftmargin=1.5em]
+    \item \texttt{GET /api/health} and \texttt{GET /api/languages}: Reports hardware accelerator (\texttt{cuda}, \texttt{mps}, or \texttt{cpu}) and validates supported language control tokens against the loaded tokenizer.
+    \item \texttt{POST /api/detect-language}: Identifies script via Unicode regex frequency analysis (\texttt{language\_detector.py}) across Devanagari, Tamil, Telugu, and Latin.
+    \item \texttt{POST /api/translate}: Executes beam search (\texttt{DEFAULT\_BEAMS=2}) or greedy decoding, logs source/target text, latency, and model identifier into the \texttt{translation\_history} table, and returns optional alternative beams.
+    \item \texttt{POST /api/lab/attention} and \texttt{GET /api/lab/info}: Extracts head-averaged decoder cross-attention matrices alongside downsampled training/validation loss curves (\texttt{\_downsample\_loss\_curve}) and held-out benchmark JSON metrics.
+    \item \texttt{GET /api/model/info}: Exposes live parameter count, layer configuration, weight dtype, checkpoint size (432.3~MB FP32), and optimization metadata.
+    \item \texttt{POST /api/document/translate}: Enforces a 10~MB upload limit, extracts ordered text blocks from \texttt{.pdf} (via PyMuPDF sorted by vertical \texttt{y0} coordinates) or \texttt{.txt} files, and translates up to 50 paragraphs sequentially.
+    \item \texttt{GET/DELETE /api/history} and \texttt{GET /api/analytics}: Serves paginated translation logs and SQL-aggregated language-pair usage statistics.
+\end{itemize}
+
+\subsection{React 18 Frontend and Container Deployment}
+The frontend (\texttt{frontend/src/}) is built with React~18.3.1, TypeScript~5.6.2, Tailwind CSS~3.4.15, Lucide icons, and Recharts~2.13.3 compiled by Vite~5.4.11:
+\begin{itemize}[leftmargin=1.5em]
+    \item \texttt{TranslatorPage.tsx}: Dual-pane studio with auto-detection, language swap, Web Speech API text-to-speech, preset multilingual examples, and latency badges.
+    \item \texttt{DeepLearningLabPage.tsx}: Four-tab research dashboard displaying live architecture equations, interactive cross-attention heatmaps, Recharts training/validation loss curves, and 12-direction held-out benchmark bars and sample predictions.
+    \item \texttt{ModelInfoPage.tsx}: Live model specification cards querying \texttt{/api/model/info}.
+\end{itemize}
+For reproducible deployment, \texttt{Dockerfile} builds on \texttt{python:3.12-slim}, installs dependencies from \texttt{backend/requirements.txt}, exposes port 8000, and launches \texttt{backend/app/main.py}, while \texttt{docker-compose.yml} persists \texttt{./translateme.db} and mounts \texttt{./ml\_lab/checkpoints} (tracked via Git LFS in \texttt{.gitattributes}).
